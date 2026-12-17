@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import grp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ import vpn_profiles
 
 GIT = '/Library/Developer/CommandLineTools/usr/bin/git'
 FILES = ('Dockerfile', '.dockerignore', 'pyproject.toml', 'uv.lock',
-         'addon.py', 'entry.py', 'sigv4.py', 'awscreds.py', 'awsops.py', 'githubguard.py', 'googlecreds.py',
+         'addon.py', 'entry.py', 'sigv4.py', 'awscreds.py', 'awsops.py', 'githubguard.py', 'googlecreds.py', 'googleconsent.py',
          'auth0creds.py', 'oauthcreds.py', 'chatgptcreds.py', 'githubdevice.py',
          'copilotcreds.py', 'ghclicreds.py', 'loginstore.py', 'sealedjwt.py',
          'gitsign.py', 'egress.py', 'secretstore.py', 'clientgrants.py', 'runtime.py', 'client.py', 'host.py', 'networking.py',
@@ -182,11 +183,16 @@ def require_stopped_resources(deployment):
 def install(args):
     networks = getattr(args, 'update_networks', False)
     aws_policy = getattr(args, 'update_aws_policy', False)
-    if networks and aws_policy:
+    connections = getattr(args, 'update_connections', False)
+    if sum((networks, aws_policy, connections)) > 1:
         raise HostError('Update only one policy family at a time')
-    if not networks and not aws_policy:
+    if not connections and getattr(args, 'expect_connections', None):
+        raise HostError('Expected connection digest requires --update-connections')
+    if not networks and not aws_policy and not connections:
         return install_snapshot(args)
-    what = 'networks' if networks else 'AWS policy'
+    if connections and re.fullmatch(r'[0-9a-f]{64}', getattr(args, 'expect_connections', '') or '') is None:
+        raise HostError('Connection updates require the reviewed previous connection digest')
+    what = 'connections' if connections else ('networks' if networks else 'AWS policy')
     if sys.platform != 'darwin' or os.getuid() != 0 or os.environ.get('SUDO_USER') in (None, '', 'root'):
         raise HostError('Run with sudo from your own macOS account')
     deployment = Deployment.from_dict({'instance': args.instance, 'machine': args.machine, 'port': args.port})
@@ -243,6 +249,17 @@ def install_snapshot(args):
         path.chmod(0o755)  # Only these validated, public install roots.
     registration = ROOT / 'instances' / (args.instance + '.json')
     existing = registration.exists() or deployment.private.exists() or deployment.shared.exists()
+    connections = getattr(args, 'update_connections', False)
+    from host import require_complete_connections
+    require_complete_connections(deployment)
+    if connections:
+        if not existing:
+            raise HostError('Connection update requires a complete existing installation; inspect any interrupted update')
+        # Stage this controller with unchanged policy first, so startup honours
+        # the fail-closed marker if a policy transaction is interrupted.
+        current = json.loads(private_read(ROOT / 'current/source.json', 4096))
+        if current.get('commit') != args.commit:
+            raise HostError('Stage the reviewed controller with unchanged policy before updating connections')
     if existing:
         expected_registration = deployment.to_dict()
         existing_registration = json.loads(private_read(registration, 32768))
@@ -251,9 +268,13 @@ def install_snapshot(args):
             for value in (old_registration, new_registration):
                 value.pop('networks', None)
                 value.pop('network', None)
+        old_client = json.loads(private_read(deployment.shared / 'client.json', 65536))
+        old_binding, new_binding = dict(old_client), dict(client)
+        if connections:
+            old_binding.pop('environment', None)
+            new_binding.pop('environment', None)
         if (not registration.is_file() or not deployment.private.is_dir() or not deployment.shared.is_dir()
-                or old_registration != new_registration
-                or json.loads(private_read(deployment.shared / 'client.json', 65536)) != client):
+                or old_registration != new_registration or old_binding != new_binding):
             raise HostError('Existing instance differs; choose a new candidate name (no implicit overwrite)')
         actual = {p.name: private_read(p, 2 * 1024 * 1024) for p in (deployment.private / 'config').iterdir()}
         expected = {name: value for name, value in contents.items() if name in POLICY_FILES}
@@ -263,6 +284,19 @@ def install_snapshot(args):
         if getattr(args, 'update_aws_policy', False):
             actual.pop('aws-policy.json', None)
             expected.pop('aws-policy.json', None)
+        if connections:
+            before_manifest = actual.get('manifest.json', b'')
+            after_manifest = expected.get('manifest.json', b'')
+            if connections_fingerprint(before_manifest, old_client.get('environment', {})) != args.expect_connections:
+                raise HostError('Installed connections changed since review; inspect a fresh plan')
+            old_manifest, new_manifest = json.loads(before_manifest), json.loads(after_manifest)
+            for section in ('secrets', 'githubLogins'):
+                old_manifest.pop(section, None)
+                new_manifest.pop(section, None)
+            if old_manifest != new_manifest:
+                raise HostError('Connection update cannot change vaults, login storage, clients or global policy')
+            actual.pop('manifest.json', None)
+            expected.pop('manifest.json', None)
         if actual != expected:
             raise HostError('Existing private policy differs; no implicit overwrite')
     release = ROOT / 'releases' / args.commit
@@ -281,6 +315,8 @@ def install_snapshot(args):
             staged.rename(release)
     release.chmod(0o755)  # Also repair byte-verified releases staged with umask 077.
     if existing:
+        if connections:
+            apply_connections(deployment, contents['manifest.json'], client)
         if getattr(args, 'update_networks', False):
             from host import atomic
             path = deployment.private / 'config/networks.json'
@@ -333,6 +369,47 @@ def install_snapshot(args):
     print('Client settings: ' + str(deployment.shared / 'client.json'))
 
 
+def connections_fingerprint(manifest, environment):
+    payload = json.dumps({'manifest': json.loads(manifest), 'environment': environment}, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def apply_connections(deployment, manifest, client):
+    """A crash leaves a startup-blocking marker; exceptions restore both files."""
+    from host import atomic
+    marker = deployment.private / 'connection-update.pending'
+    paths = (deployment.private / 'config/manifest.json', deployment.shared / 'client.json')
+    previous = [(p.read_bytes(), p.stat()) for p in paths]
+    def sync_directory(path):
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(b'Connection update incomplete. Inspect before starting.\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(marker.parent)
+    def replace(path, data, info):
+        atomic(path, data, info.st_mode & 0o777)
+        os.chown(path, info.st_uid, info.st_gid)
+        sync_directory(path.parent)
+    try:
+        for path, data, (_, info) in zip(paths, (manifest, json.dumps(client, indent=2).encode() + b'\n'), previous):
+            replace(path, data, info)
+    except BaseException:
+        for path, (data, info) in zip(paths, previous):
+            replace(path, data, info)
+        marker.unlink()
+        sync_directory(marker.parent)
+        raise
+    marker.unlink()
+    sync_directory(marker.parent)
+    print('Reviewed connections applied to stopped instance; explicit restart required. Constrained CA names may change.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', required=True, type=Path)
@@ -347,6 +424,8 @@ def main():
                          help='Explicitly update only network profiles on a stopped existing instance')
     updates.add_argument('--update-aws-policy', action='store_true',
                          help='Explicitly update only aws-policy.json on a stopped existing instance')
+    updates.add_argument('--update-connections', action='store_true', help='Update only manifest secrets/GitHub logins and client environment on a stopped instance')
+    parser.add_argument('--expect-connections', help='SHA256 of the reviewed previous manifest and environment')
     install(parser.parse_args())
 
 

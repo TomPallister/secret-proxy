@@ -101,7 +101,7 @@ not every application does. Read [SECURITY.md](SECURITY.md) and the known
 - [Setup and first request](docs/setup.md)
 - [Connecting Pi and other applications](docs/clients.md)
 - [Daily operations, upgrades and recovery](docs/operations.md)
-- [Custom policy, migration and VPN configuration](docs/advanced-setup.md)
+- [Custom policy, migration and VPN configuration](docs/advanced-setup.md); [desktop consent and connection updates](docs/connection-setup.md)
 - [Development and tests](docs/development.md)
 
 ## Licence

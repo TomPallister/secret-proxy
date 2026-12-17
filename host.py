@@ -332,6 +332,12 @@ def open_instance_lock(deployment, *, installer=False):
         raise
 
 
+def require_complete_connections(deployment):
+    marker = deployment.private / 'connection-update.pending'
+    if marker.exists() or marker.is_symlink():
+        raise HostError('An interrupted connection update needs inspection before startup')
+
+
 def serve(deployment: Deployment):
     if (deployment.network is None) != (deployment.network_name == 'direct'):
         raise HostError('Select the network explicitly before serving')
@@ -343,6 +349,7 @@ def serve(deployment: Deployment):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise HostError('Instance already starting/running; stop it explicitly first') from None
+        require_complete_connections(deployment)
         if engine(deployment, 'container', 'exists', deployment.name).returncode != 1:
             raise HostError('Instance already exists or cannot be inspected')
         (deployment.shared / 'ready.json').unlink(missing_ok=True)

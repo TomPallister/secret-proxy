@@ -786,14 +786,16 @@ def _login_store(raw: object, runtime_vault: str, enabled_logins) -> dict | None
     """Validate ``loginStore``: a separate read/write vault for proxy-owned logins."""
     if raw is None:
         return None
-    if not isinstance(raw, dict) or set(raw) != {"vault"}:
-        raise LoginStoreConfigError("loginStore must contain only vault")
+    if not isinstance(raw, dict) or set(raw) not in ({"vault"}, {"vault", "reserve"}):
+        raise LoginStoreConfigError("loginStore must contain vault and optionally reserve")
+    if "reserve" in raw and raw["reserve"] is not True:
+        raise LoginStoreConfigError("loginStore.reserve must be true when present")
     vault = raw["vault"]
     if not _valid_vault_name(vault):
         raise LoginStoreConfigError("loginStore.vault must be a nonempty string")
     if vault == runtime_vault:
         raise LoginStoreConfigError("loginStore.vault must differ from account.vault, which stays read-only")
-    if not enabled_logins:
+    if not enabled_logins and not raw.get("reserve", False):
         raise LoginStoreConfigError("loginStore requires a proxy-owned login (ChatGPT, GitHub Copilot or GitHub CLI)")
     return {"vault": vault}
 
