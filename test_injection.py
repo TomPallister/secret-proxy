@@ -2122,6 +2122,25 @@ class TestProxyMintedAccessTokens(AddonTestCase):
                 spec = self.addon._form_token_spec(name, manifest)
                 self.assertEqual(list(spec.sources), manifest.secret(name).derived_from)
 
+    def test_spotify_spec_refreshes_from_the_stored_refresh_token(self):
+        self.assertIn("SPOTIFY_ACCESS_TOKEN", self.addon.FORM_TOKEN_NAMES)
+        from pathlib import Path
+        manifest = SecretManifest.load(
+            Path(self.addon.__file__).parent / "examples" / "derived-manifest.json",
+        )
+        spec = self.addon._form_token_spec("SPOTIFY_ACCESS_TOKEN", manifest)
+        self.assertEqual("https://accounts.spotify.com/api/token", spec.token_url)
+        self.assertEqual((("grant_type", "refresh_token"),), spec.fields)
+        self.assertEqual(
+            (
+                ("client_id", "SPOTIFY_CLIENT_ID"),
+                ("client_secret", "SPOTIFY_CLIENT_SECRET"),
+                ("refresh_token", "SPOTIFY_REFRESH_TOKEN"),
+            ),
+            spec.secret_fields,
+        )
+        self.assertEqual("Spotify", spec.label)
+
 
 # --- Sentinel (extra coverage) ---
 

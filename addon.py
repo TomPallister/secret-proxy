@@ -889,6 +889,7 @@ def _auth0_provider() -> Auth0ManagementTokenProvider:
 # the access token; the token exchange itself, and its response, never pass
 # through the container. See oauthcreds.py.
 WIZ_ACCESS_TOKEN = "WIZ_ACCESS_TOKEN"
+SPOTIFY_ACCESS_TOKEN = "SPOTIFY_ACCESS_TOKEN"
 CHECKMARX_API_KEY = "CHECKMARX_API_KEY"
 CHECKMARX_ACCESS_TOKEN = "CHECKMARX_ACCESS_TOKEN"
 CHECKMARX_CLIENT_ID = "ast-app"
@@ -901,6 +902,16 @@ _STATIC_FORM_TOKEN_SPECS = {
         default_ttl=86400,
         skew=300,
         label="Wiz",
+    ),
+    SPOTIFY_ACCESS_TOKEN: FormTokenSpec(
+        token_url="https://accounts.spotify.com/api/token",
+        fields=(("grant_type", "refresh_token"),),
+        secret_fields=(
+            ("client_id", "SPOTIFY_CLIENT_ID"),
+            ("client_secret", "SPOTIFY_CLIENT_SECRET"),
+            ("refresh_token", "SPOTIFY_REFRESH_TOKEN"),
+        ),
+        label="Spotify",
     ),
 }
 FORM_TOKEN_NAMES = frozenset(_STATIC_FORM_TOKEN_SPECS) | {CHECKMARX_ACCESS_TOKEN}

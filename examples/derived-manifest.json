@@ -33,6 +33,42 @@
         }
       ]
     },
+    "SPOTIFY_CLIENT_ID": {
+      "internalOnly": true
+    },
+    "SPOTIFY_CLIENT_SECRET": {
+      "internalOnly": true
+    },
+    "SPOTIFY_REFRESH_TOKEN": {
+      "internalOnly": true
+    },
+    "SPOTIFY_ACCESS_TOKEN": {
+      "derivedFrom": [
+        "SPOTIFY_CLIENT_ID",
+        "SPOTIFY_CLIENT_SECRET",
+        "SPOTIFY_REFRESH_TOKEN"
+      ],
+      "placements": [
+        {
+          "kind": "header",
+          "hosts": [
+            "api.spotify.com"
+          ],
+          "name": "authorization",
+          "template": "Bearer {secret}",
+          "methods": [
+            "GET",
+            "HEAD",
+            "POST",
+            "PUT",
+            "DELETE"
+          ],
+          "paths": [
+            "/v1/*"
+          ]
+        }
+      ]
+    },
     "CHECKMARX_API_KEY": {
       "internalOnly": true
     },
